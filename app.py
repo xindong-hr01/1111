@@ -9,6 +9,7 @@ import json
 import os
 import csv
 import io
+import time
 from datetime import datetime
 
 st.set_page_config(page_title="核心研发离职风险评估系统", layout="wide")
@@ -322,17 +323,27 @@ def call_ark(basic, desc, overrides):
 """
     headers = {"Authorization": f"Bearer {ARK_API_KEY}", "Content-Type": "application/json"}
     payload = {"model": ARK_EP_ID, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2}
-    resp = requests.post(API_URL, headers=headers, json=payload, timeout=90)
-    resp.raise_for_status()
-    content = resp.json()["choices"][0]["message"]["content"].strip()
-    if content.startswith("```"):
-        content = content.strip("`").strip()
-        if content.lower().startswith("json"):
-            content = content[4:].strip()
-    a, b = content.find("{"), content.rfind("}")
-    if a >= 0 and b > a:
-        content = content[a:b + 1]
-    return json.loads(content)
+    max_retry = 2
+    last_err = None
+    for attempt in range(max_retry + 1):
+        try:
+            resp = requests.post(API_URL, headers=headers, json=payload, timeout=95)
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"].strip()
+            if content.startswith("```"):
+                content = content.strip("`").strip()
+                if content.lower().startswith("json"):
+                    content = content[4:].strip()
+            a, b = content.find("{"), content.rfind("}")
+            if a >= 0 and b > a:
+                content = content[a:b + 1]
+            return json.loads(content)
+        except Exception as e:
+            last_err = e
+            if attempt < max_retry:
+                time.sleep(2)
+            else:
+                raise last_err
 
 
 def mock_payload(values_only=False):
@@ -513,7 +524,7 @@ def auto_diagnosis(items, ds, dl, ps, lv, wscore):
     }
 
 
-def render_report(rep):
+def render_report(rep, report_idx="main"):
     items = build_items(rep.get("values", {}), rep.get("pred_values"))
     lv, wscore = overall_level(items)
     ds = dim_scores(items)
@@ -602,7 +613,7 @@ def render_report(rep):
     st.dataframe(band_rows, use_container_width=True)
 
     st.markdown("#### 六、细分指标风险条形图")
-    choice = st.selectbox("选择维度", ["全部维度"] + DIMS, key=f"dimsel_{rep.get('ts','x')}")
+    choice = st.selectbox("选择维度", ["全部维度"] + DIMS, key=f"dimsel_{report_idx}")
     if choice == "全部维度":
         sub, h = items, 880
     else:
@@ -748,7 +759,7 @@ with tab2:
         st.info("请先在「① 快速风险评估」生成一次评估。")
     else:
         st.subheader(f"{rep['basic'].get('姓名') or '该员工'}｜{rep['basic'].get('部门','')}｜{rep['ts']}")
-        render_report(rep["report"])
+        render_report(rep["report"], report_idx="tab2")
 
 with tab3:
     lib = load_cases()
@@ -779,9 +790,11 @@ with tab3:
         st.download_button("导出案例库 CSV", buf.getvalue(), file_name="离职风险案例库.csv", mime="text/csv")
 
         idx = st.selectbox("选择案例回看", [f"{i+1}|{c.get('ts','')}|{c.get('basic',{}).get('姓名','')}" for i, c in enumerate(lib)])
-        rec = lib[int(idx.split("|")[0]) - 1]
+        select_no = int(idx.split("|")[0]) - 1
+        rec = lib[select_no]
         st.divider()
         render_report(rec.get("report") or {"values": rec.get("values", {}),
                                             "pred_values": rec.get("pred_values", {}),
                                             "summary": rec.get("summary", ""),
-                                            "retention": rec.get("retention", [])})
+                                            "retention": rec.get("retention", [])},
+                      report_idx=f"tab3_{select_no}")
